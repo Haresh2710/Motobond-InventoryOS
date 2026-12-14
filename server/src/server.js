@@ -4,7 +4,15 @@ import mongoose from "mongoose";
 import cors from "cors";
 import morgan from "morgan";
 import { Product, Vendor, Roll, Transaction } from "./models.js";
-import { calculateAdjustedLength, escapeRegex, toPositiveNumber, validateReceiptQuantities } from "./validation.js";
+import {
+  receiveStock,
+  cutRoll,
+  reportDamage,
+  adjustStock,
+} from "./services/stockService.js";
+import { getRolls, populatedRolls } from "./services/rollService.js";
+import { findTransactions } from "./services/transactionService.js";
+import { escapeRegex } from "./validation.js";
 
 const app = express();
 app.disable("x-powered-by");
@@ -26,8 +34,6 @@ app.use(express.json({ limit: "1mb" }));
 app.use(morgan("dev"));
 
 const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
-const makeCode = prefix => `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2,6).toUpperCase()}`;
-const populatedRolls = query => query.populate("product", "name sku category").populate("vendor", "name");
 
 app.get("/api/health", (req,res) => res.json({ status: "ok", app: "Motobond InventoryOS" }));
 
@@ -74,167 +80,47 @@ app.delete("/api/vendors/:id", asyncRoute(async (req,res) => {
 }));
 
 app.get("/api/rolls", asyncRoute(async (req,res) => {
-  const filter = {};
-  if (req.query.productId) filter.product = req.query.productId;
-  if (req.query.status) filter.status = req.query.status;
-  if (req.query.search) filter.rollCode = new RegExp(escapeRegex(req.query.search), "i");
-  res.json(await populatedRolls(Roll.find(filter).sort({ createdAt: -1 }).limit(500)));
+  res.json(await populatedRolls(getRolls({ productId: req.query.productId, status: req.query.status, search: req.query.search })));
 }));
+
 app.get("/api/stock/received-count", asyncRoute(async (req, res) => {
   const totalRollsReceived = await Roll.countDocuments({});
   res.json({ totalRollsReceived });
 }));
 
+// --- Stock receiving (delegated) ---
 app.post("/api/stock/receive", asyncRoute(async (req,res) => {
-  const { productId, vendorId, rollCount, lengthPerRoll, purchaseRef, note } = req.body;
-  const quantities = validateReceiptQuantities(rollCount, lengthPerRoll);
-  if (!mongoose.isValidObjectId(productId))
-    return res.status(400).json({ message: "Choose a valid product." });
-  const { count, length, totalMetres } = quantities;
-  if (vendorId && !mongoose.isValidObjectId(vendorId)) return res.status(400).json({ message: "Invalid vendor." });
-  const product = await Product.findById(productId);
-  if (!product || !product.active) return res.status(404).json({ message: "Active product not found." });
-  const session = await mongoose.startSession();
-  try {
-    await session.withTransaction(async () => {
-      const rolls = Array.from({ length: count }, () => ({
-        rollCode: makeCode("MBR"), product: productId, originalLengthM: length,
-        remainingLengthM: length, vendor: vendorId || undefined, purchaseRef,
-        status: "AVAILABLE"
-      }));
-      const created = await Roll.insertMany(rolls, { session });
-      await Transaction.create([{
-        transactionCode: makeCode("MBT"), type: "RECEIPT", product: productId,
-        roll: created[0]._id, vendor: vendorId || undefined, quantityM: count * length,
-        note: note || `${count} rolls received`, purchaseRef
-      }], { session });
-    });
-  } finally { await session.endSession(); }
-  res.status(201).json({ message: `${count} rolls received successfully.`, rollsAdded: count, totalMetres: quantities.totalMetres });
+  const result = await receiveStock({ productId: req.body.productId, vendorId: req.body.vendorId, rollCount: req.body.rollCount, lengthPerRoll: req.body.lengthPerRoll, purchaseRef: req.body.purchaseRef, note: req.body.note });
+  if (result.error) return res.status(result.error.status).json({ message: result.error.message });
+  res.status(201).json(result.data);
 }));
 
+// --- Roll cutting (delegated) ---
 app.post("/api/stock/cut", asyncRoute(async (req,res) => {
-  const { rollId, cutLengthM, note } = req.body;
-  const cut = toPositiveNumber(cutLengthM);
-  if (!mongoose.isValidObjectId(rollId) || cut === null)
-    return res.status(400).json({ message: "Select a roll and enter a cutting length greater than zero." });
-  const session = await mongoose.startSession();
-  let updated;
-  try {
-    await session.withTransaction(async () => {
-      updated = await Roll.findOneAndUpdate(
-        { _id: rollId, status: "AVAILABLE", remainingLengthM: { $gte: cut } },
-        [{ $set: { remainingLengthM: { $round: [{ $subtract: ["$remainingLengthM", cut] }, 3] } } }],
-        { new: true, session }
-      );
-      if (!updated) throw Object.assign(new Error("Cut length exceeds the selected roll's available length, or the roll is unavailable."), { status: 409 });
-      if (updated.remainingLengthM <= 0) {
-        updated.status = "DEPLETED";
-        await updated.save({ session });
-      }
-      await Transaction.create([{
-        transactionCode: makeCode("MBT"), type: "CUT", product: updated.product,
-        roll: updated._id, quantityM: cut, note: note || "Tape cutting"
-      }], { session });
-    });
-  } finally { await session.endSession(); }
-  res.json({ message: "Cut recorded and roll balance updated.", roll: await populatedRolls(Roll.findById(updated._id)) });
+  const result = await cutRoll({ rollId: req.body.rollId, cutLengthM: req.body.cutLengthM, note: req.body.note });
+  if (result.error) return res.status(result.error.status).json({ message: result.error.message });
+  res.json(result.data);
 }));
 
+// --- Damage reporting (delegated) ---
 app.post("/api/stock/damage", asyncRoute(async (req,res) => {
-  const { rollId, note } = req.body;
-  if (!mongoose.isValidObjectId(rollId)) return res.status(400).json({ message: "Invalid roll." });
-  const session = await mongoose.startSession();
-  let damaged;
-  try {
-    await session.withTransaction(async () => {
-      damaged = await Roll.findOneAndUpdate({ _id: rollId, status: "AVAILABLE" }, { status: "DAMAGED" }, { new: true, session });
-      if (!damaged) throw Object.assign(new Error("Roll is not available."), { status: 409 });
-      await Transaction.create([{
-        transactionCode: makeCode("MBT"), type: "DAMAGE", product: damaged.product,
-        roll: damaged._id, quantityM: damaged.remainingLengthM, note: note || "Marked as damaged"
-      }], { session });
-    });
-  } finally { await session.endSession(); }
-  res.json({ message: "Roll marked as damaged and excluded from available stock." });
+  const result = await reportDamage({ rollId: req.body.rollId, note: req.body.note });
+  if (result.error) return res.status(result.error.status).json({ message: result.error.message });
+  res.json(result.data);
 }));
 
+// --- Stock adjustments (delegated) ---
 app.post("/api/stock/adjust", asyncRoute(async (req, res) => {
-  const { rollId, direction, quantityM, note } = req.body;
-
-  if (!mongoose.isValidObjectId(rollId)) {
-    return res.status(400).json({ message: "Invalid roll." });
-  }
-  const quantity = toPositiveNumber(quantityM);
-  if (quantity === null) return res.status(400).json({ message: "Enter an adjustment quantity greater than zero." });
-
-  if (!note || !note.trim()) {
-    return res.status(400).json({ message: "Adjustment reason is required." });
-  }
-
-  const session = await mongoose.startSession();
-
-  let adjustedRoll;
-  let newLength;
-
-  try {
-    await session.withTransaction(async () => {
-      const roll = await Roll.findOne({
-        _id: rollId,
-        status: "AVAILABLE"
-      }).session(session);
-
-      if (!roll) {
-        throw Object.assign(
-          new Error("Roll is not available for adjustment."),
-          { status: 409 }
-        );
-      }
-
-      newLength = calculateAdjustedLength(
-        roll.remainingLengthM,
-        roll.originalLengthM,
-        direction,
-        quantity
-      );
-
-      roll.remainingLengthM = newLength;
-
-      if (newLength === 0) {
-        roll.status = "DEPLETED";
-      }
-
-      await roll.save({ session });
-
-      adjustedRoll = roll;
-
-      await Transaction.create([{
-        transactionCode: makeCode("MBT"),
-        type: "ADJUSTMENT",
-        product: roll.product,
-        roll: roll._id,
-        quantityM: quantity,
-        note: `${direction === "INCREASE" ? "Increased" : "Decreased"} by ${quantity} m. Reason: ${note.trim()}`
-      }], { session });
-    });
-  } finally {
-    await session.endSession();
-  }
-
-  res.json({
-    message: "Stock adjustment recorded successfully.",
-    rollId: adjustedRoll.rollCode,
-    remainingLengthM: newLength,
-    status: adjustedRoll.status
-  });
+  const result = await adjustStock({ rollId: req.body.rollId, direction: req.body.direction, quantityM: req.body.quantityM, note: req.body.note });
+  if (result.error) return res.status(result.error.status).json({ message: result.error.message });
+  res.json(result.data);
 }));
-
 
 app.get("/api/transactions", asyncRoute(async (req,res) => {
   const filter = {};
   if (req.query.type) filter.type = req.query.type;
   if (req.query.productId) filter.product = req.query.productId;
-  res.json(await Transaction.find(filter).populate("product", "name sku").populate("roll", "rollCode originalLengthM remainingLengthM").populate("vendor", "name").sort({ createdAt: -1 }).limit(300));
+  res.json(await findTransactions({ type: filter.type, productId: filter.product }));
 }));
 
 app.get("/api/dashboard", asyncRoute(async (req,res) => {
