@@ -4,15 +4,29 @@ import mongoose from "mongoose";
 import cors from "cors";
 import morgan from "morgan";
 import { Product, Vendor, Roll, Transaction } from "./models.js";
+import { calculateAdjustedLength, escapeRegex, toPositiveNumber, validateReceiptQuantities } from "./validation.js";
 
 const app = express();
-app.use(cors({ origin: process.env.CLIENT_URL?.split(",") || true }));
-app.use(express.json());
+app.disable("x-powered-by");
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("X-Frame-Options", "DENY");
+  next();
+});
+const allowedOrigins = (process.env.CLIENT_URL || "http://localhost:5173,https://motobond-inventory-os.vercel.app")
+  .split(",").map(value => value.trim()).filter(Boolean);
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.includes(origin)) return callback(null, true);
+    return callback(Object.assign(new Error("Origin is not allowed by CORS."), { status: 403 }));
+  }
+}));
+app.use(express.json({ limit: "1mb" }));
 app.use(morgan("dev"));
 
 const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 const makeCode = prefix => `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2,6).toUpperCase()}`;
-const num = value => Number(value);
 const populatedRolls = query => query.populate("product", "name sku category").populate("vendor", "name");
 
 app.get("/api/health", (req,res) => res.json({ status: "ok", app: "Motobond InventoryOS" }));
@@ -20,7 +34,7 @@ app.get("/api/health", (req,res) => res.json({ status: "ok", app: "Motobond Inve
 app.get("/api/products", asyncRoute(async (req,res) => {
   const { search = "", includeInactive = "false" } = req.query;
   const filter = includeInactive === "true" ? {} : { active: true };
-  if (search) filter.$or = [{ name: new RegExp(search, "i") }, { sku: new RegExp(search, "i") }, { category: new RegExp(search, "i") }];
+  if (search) filter.$or = [{ name: new RegExp(escapeRegex(search), "i") }, { sku: new RegExp(escapeRegex(search), "i") }, { category: new RegExp(escapeRegex(search), "i") }];
   const products = await Product.find(filter).sort({ name: 1 }).lean();
   const ids = products.map(p => p._id);
   const rollStats = await Roll.aggregate([
@@ -63,7 +77,7 @@ app.get("/api/rolls", asyncRoute(async (req,res) => {
   const filter = {};
   if (req.query.productId) filter.product = req.query.productId;
   if (req.query.status) filter.status = req.query.status;
-  if (req.query.search) filter.rollCode = new RegExp(req.query.search, "i");
+  if (req.query.search) filter.rollCode = new RegExp(escapeRegex(req.query.search), "i");
   res.json(await populatedRolls(Roll.find(filter).sort({ createdAt: -1 }).limit(500)));
 }));
 app.get("/api/stock/received-count", asyncRoute(async (req, res) => {
@@ -73,9 +87,10 @@ app.get("/api/stock/received-count", asyncRoute(async (req, res) => {
 
 app.post("/api/stock/receive", asyncRoute(async (req,res) => {
   const { productId, vendorId, rollCount, lengthPerRoll, purchaseRef, note } = req.body;
-  const count = Math.floor(num(rollCount)), length = num(lengthPerRoll);
-  if (!mongoose.isValidObjectId(productId) || count < 1 || count > 500 || !Number.isFinite(length) || length <= 0)
-    return res.status(400).json({ message: "Choose a product and enter a valid roll count and length." });
+  const quantities = validateReceiptQuantities(rollCount, lengthPerRoll);
+  if (!mongoose.isValidObjectId(productId))
+    return res.status(400).json({ message: "Choose a valid product." });
+  const { count, length, totalMetres } = quantities;
   if (vendorId && !mongoose.isValidObjectId(vendorId)) return res.status(400).json({ message: "Invalid vendor." });
   const product = await Product.findById(productId);
   if (!product || !product.active) return res.status(404).json({ message: "Active product not found." });
@@ -95,13 +110,13 @@ app.post("/api/stock/receive", asyncRoute(async (req,res) => {
       }], { session });
     });
   } finally { await session.endSession(); }
-  res.status(201).json({ message: `${count} rolls received successfully.`, rollsAdded: count, totalMetres: count * length });
+  res.status(201).json({ message: `${count} rolls received successfully.`, rollsAdded: count, totalMetres: quantities.totalMetres });
 }));
 
 app.post("/api/stock/cut", asyncRoute(async (req,res) => {
   const { rollId, cutLengthM, note } = req.body;
-  const cut = num(cutLengthM);
-  if (!mongoose.isValidObjectId(rollId) || !Number.isFinite(cut) || cut <= 0)
+  const cut = toPositiveNumber(cutLengthM);
+  if (!mongoose.isValidObjectId(rollId) || cut === null)
     return res.status(400).json({ message: "Select a roll and enter a cutting length greater than zero." });
   const session = await mongoose.startSession();
   let updated;
@@ -147,20 +162,11 @@ app.post("/api/stock/damage", asyncRoute(async (req,res) => {
 app.post("/api/stock/adjust", asyncRoute(async (req, res) => {
   const { rollId, direction, quantityM, note } = req.body;
 
-  const quantity = Number(quantityM);
-
-  // Validate input
   if (!mongoose.isValidObjectId(rollId)) {
     return res.status(400).json({ message: "Invalid roll." });
   }
-
-  if (!["INCREASE", "DECREASE"].includes(direction)) {
-    return res.status(400).json({ message: "Choose a valid adjustment type." });
-  }
-
-  if (!Number.isFinite(quantity) || quantity <= 0) {
-    return res.status(400).json({ message: "Enter a valid adjustment quantity." });
-  }
+  const quantity = toPositiveNumber(quantityM);
+  if (quantity === null) return res.status(400).json({ message: "Enter an adjustment quantity greater than zero." });
 
   if (!note || !note.trim()) {
     return res.status(400).json({ message: "Adjustment reason is required." });
@@ -185,30 +191,12 @@ app.post("/api/stock/adjust", asyncRoute(async (req, res) => {
         );
       }
 
-      const currentLength = Number(roll.remainingLengthM);
-      const originalLength = Number(roll.originalLengthM);
-
-      if (direction === "INCREASE") {
-        newLength = currentLength + quantity;
-
-        if (newLength > originalLength) {
-          throw Object.assign(
-            new Error(`Adjustment cannot exceed the original roll length of ${originalLength} m.`),
-            { status: 400 }
-          );
-        }
-      } else {
-        if (quantity > currentLength) {
-          throw Object.assign(
-            new Error(`Cannot decrease more than the remaining ${currentLength} m.`),
-            { status: 400 }
-          );
-        }
-
-        newLength = currentLength - quantity;
-      }
-
-      newLength = Math.round(newLength * 100) / 100;
+      newLength = calculateAdjustedLength(
+        roll.remainingLengthM,
+        roll.originalLengthM,
+        direction,
+        quantity
+      );
 
       roll.remainingLengthM = newLength;
 
@@ -278,9 +266,24 @@ app.get("/api/vendors/:id/purchases", asyncRoute(async (req,res) => {
 
 app.use((req,res) => res.status(404).json({ message: "API route not found" }));
 app.use((err,req,res,next) => {
+  if (err instanceof SyntaxError && err.status === 400 && "body" in err) {
+    return res.status(400).json({ message: "Request body contains invalid JSON." });
+  }
+  if (err.type === "entity.too.large") {
+    return res.status(413).json({ message: "Request body is too large. Maximum size is 1 MB." });
+  }
+  if (err.name === "ValidationError") {
+    return res.status(400).json({ message: err.message });
+  }
+  if (err.name === "CastError") {
+    return res.status(400).json({ message: "Invalid identifier or value supplied." });
+  }
+  if (err.code === 11000) {
+    return res.status(409).json({ message: "That SKU or roll code already exists." });
+  }
   console.error(err);
-  res.status(err.status || (err.code === 11000 ? 409 : 500)).json({
-    message: err.code === 11000 ? "That SKU or roll code already exists." : err.message || "Server error"
+  res.status(err.status || 500).json({
+    message: err.status && err.status < 500 ? err.message : "An unexpected server error occurred."
   });
 });
 

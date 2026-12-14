@@ -64,23 +64,111 @@ function useLoad(url, deps=[]) {
   return {data,error,loading,reload};
 }
 function Notice({error,success}) { return <>{error&&<div className="notice error"><AlertTriangle size={17}/>{error}</div>}{success&&<div className="notice success"><CheckCircle2 size={17}/>{success}</div>}</>; }
+
 function Shell({children}) {
-  const [open,setOpen]=useState(false), loc=useLocation();
-  useEffect(()=>setOpen(false),[loc.pathname]);
-  const nav=[
-  ["/admin","Overview",LayoutDashboard],
-  ["/employee/inventory","Inventory",Boxes],
-  ["/employee/receive","Receive stock",ArrowDownToLine],
-  ["/employee/cut","Cut tape",Scissors],
-  ["/employee/damage","Report Damage",AlertTriangle],
-  ["/employee/adjustment", "Stock Adjustment", Settings2],
-  ["/employee/history","Stock history",ClipboardList],
-  ["/admin/products","Products",Package],
-  ["/admin/vendors","Vendors",Truck]
-];
-  return <div className="app-shell"><aside className={`sidebar ${open?"show":""}`}><Link to="/" className="brand"><span className="brand-mark">M</span><span>MOTOBOND<small>INDUSTRIES</small></span></Link><div className="side-label">WORKSPACE</div>{nav.map(([to,label,Icon])=><NavLink key={to} to={to} end={to==="/admin"} className={({isActive})=>"nav-link "+(isActive?"active":"")}><Icon size={18}/>{label}</NavLink>)}<div className="sidebar-bottom"><div className="status-dot"/> System operational <small>InventoryOS · v1.0</small></div></aside>
-    {open&&<div className="scrim" onClick={()=>setOpen(false)}/>}<main className="main-area"><header className="topbar"><button className="icon-btn mobile-menu" onClick={()=>setOpen(!open)}><Menu/></button><div className="crumb">Motobond Industries <ChevronRight size={14}/> <b>{nav.find(n=>loc.pathname===n[0])?.[1]||"Workspace"}</b></div><div className="top-right"><span className="live-pill"><i/> Live inventory</span><span className="avatar">MI</span></div></header><div className="page">{children}</div></main></div>
+  const [open, setOpen] = useState(false);
+  const loc = useLocation();
+
+  useEffect(() => setOpen(false), [loc.pathname]);
+
+  const isAdmin = loc.pathname.startsWith("/admin");
+
+  const adminNav = [
+    ["/admin", "Overview", LayoutDashboard],
+    ["/admin/inventory", "Inventory", Boxes],
+    ["/admin/rolls", "Roll details", Package],
+    ["/admin/receive", "Receive stock", ArrowDownToLine],
+    ["/admin/cut", "Cut tape", Scissors],
+    ["/admin/damage", "Report Damage", AlertTriangle],
+    ["/admin/adjustment", "Stock Adjustment", Settings2],
+    ["/admin/history", "Stock history", ClipboardList],
+    ["/admin/products", "Products", Package],
+    ["/admin/vendors", "Vendors", Truck]
+  ];
+
+  const employeeNav = [
+    ["/employee/inventory", "Inventory", Boxes],
+    ["/employee/rolls", "Roll details", Package],
+    ["/employee/receive", "Receive stock", ArrowDownToLine],
+    ["/employee/cut", "Cut tape", Scissors],
+    ["/employee/damage", "Report Damage", AlertTriangle],
+    ["/employee/adjustment", "Stock Adjustment", Settings2],
+    ["/employee/history", "Stock history", ClipboardList]
+  ];
+
+  const nav = isAdmin ? adminNav : employeeNav;
+
+  return (
+    <div className="app-shell">
+      <aside className={`sidebar ${open ? "show" : ""}`}>
+        <Link to="/" className="brand">
+          <span className="brand-mark">M</span>
+          <span>
+            MOTOBOND
+            <small>INDUSTRIES</small>
+          </span>
+        </Link>
+
+        <div className="side-label">
+          {isAdmin ? "ADMIN COMMAND CENTER" : "EMPLOYEE WORKSPACE"}
+        </div>
+
+        {nav.map(([to, label, Icon]) => (
+          <NavLink
+            key={to}
+            to={to}
+            end={to === "/admin"}
+            className={({ isActive }) =>
+              "nav-link " + (isActive ? "active" : "")
+            }
+          >
+            <Icon size={18} />
+            {label}
+          </NavLink>
+        ))}
+
+        <div className="sidebar-bottom">
+          <div className="status-dot" />
+          System operational
+          <small>InventoryOS · v1.0</small>
+        </div>
+      </aside>
+
+      {open && (
+        <div className="scrim" onClick={() => setOpen(false)} />
+      )}
+
+      <main className="main-area">
+        <header className="topbar">
+          <button
+            className="icon-btn mobile-menu"
+            onClick={() => setOpen(!open)}
+          >
+            <Menu />
+          </button>
+
+          <div className="crumb">
+            Motobond Industries
+            <ChevronRight size={14} />
+            <b>
+              {nav.find(n => loc.pathname === n[0])?.[1] || "Workspace"}
+            </b>
+          </div>
+
+          <div className="top-right">
+            <span className="live-pill">
+              <i /> Live inventory
+            </span>
+            <span className="avatar">MI</span>
+          </div>
+        </header>
+
+        <div className="page">{children}</div>
+      </main>
+    </div>
+  );
 }
+
 function PageHead({eyebrow,title,desc,action}) { return <div className="page-head"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{desc}</p></div>{action}</div>; }
 function Stat({label,value,sub,icon:Icon}) { return <div className="stat-card"><div className="stat-top"><span>{label}</span><span className="stat-icon"><Icon size={18}/></span></div><div className="stat-value">{value}</div><div className="stat-sub">{sub}</div></div>; }
 function Table({columns,rows,empty="No records found."}) { return <div className="table-wrap"><table><thead><tr>{columns.map(c=><th key={c.key}>{c.label}</th>)}</tr></thead><tbody>{rows.length?rows.map((r,i)=><tr key={r._id||i}>{columns.map(c=><td key={c.key}>{c.render?c.render(r):r[c.key]??"—"}</td>)}</tr>):<tr><td colSpan={columns.length} className="empty">{empty}</td></tr>}</tbody></table></div>; }
@@ -1523,19 +1611,28 @@ export default function App() {
           }
         />
 
-        <Route
-          path="/admin/*"
-          element={
-            <Shell>
-              <Routes>
-                <Route index element={<Dashboard />} />
-                <Route path="products" element={<Products />} />
-                <Route path="vendors" element={<Vendors />} />
-                <Route path="*" element={<Dashboard />} />
-              </Routes>
-            </Shell>
-          }
-        />
+        
+<Route
+  path="/admin/*"
+  element={
+    <Shell>
+      <Routes>
+        <Route index element={<Dashboard />} />
+        <Route path="inventory" element={<Inventory />} />
+        <Route path="rolls" element={<RollList />} />
+        <Route path="receive" element={<Receive />} />
+        <Route path="cut" element={<Cut />} />
+        <Route path="damage" element={<Damage />} />
+        <Route path="adjustment" element={<Adjustment />} />
+        <Route path="history" element={<History />} />
+        <Route path="products" element={<Products />} />
+        <Route path="vendors" element={<Vendors />} />
+        <Route path="*" element={<Dashboard />} />
+      </Routes>
+    </Shell>
+  }
+/>
+
 
         <Route path="*" element={<NotFound />} />
       </Routes>
