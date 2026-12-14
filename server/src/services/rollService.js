@@ -1,5 +1,5 @@
 import { Roll } from "../models.js";
-import { escapeRegex, toPositiveNumber } from "../validation.js";
+import { escapeRegex } from "../validation.js";
 
 export function getRolls({ productId, status, search }) {
   const filter = {};
@@ -10,7 +10,3 @@ export function getRolls({ productId, status, search }) {
 }
 
 export const populatedRolls = query => query.populate("product", "name sku category").populate("vendor", "name");
-
-export async function findRollById(id) {
-  return Roll.findById(id);
-}

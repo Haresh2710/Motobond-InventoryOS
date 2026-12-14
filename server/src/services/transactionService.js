@@ -1,13 +1,16 @@
 import { Transaction } from "../models.js";
 import { makeCode } from "./codes.js";
 
-// Creates one or more transaction documents; used inside Mongo sessions.
-export async function createTransactions(docs) {
+// Creates one or more transaction documents. Pass { session } as the second
+// argument to create them inside an existing MongoDB transaction.
+export async function createTransactions(docs, options = {}) {
+  const { session } = options;
+  const createOptions = session ? { session } : {};
   if (Array.isArray(docs)) {
     const withCodes = docs.map(d => ({ ...d, transactionCode: d.transactionCode || makeCode("MBT") }));
-    return Transaction.create(withCodes);
+    return Transaction.create(withCodes, createOptions);
   }
-  return Transaction.create([{ ...docs, transactionCode: docs.transactionCode || makeCode("MBT") }]);
+  return Transaction.create([{ ...docs, transactionCode: docs.transactionCode || makeCode("MBT") }], createOptions);
 }
 
 export async function findTransactions({ type, productId, limit = 300 }) {

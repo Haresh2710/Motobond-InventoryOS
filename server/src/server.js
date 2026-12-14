@@ -11,13 +11,8 @@ import {
   adjustStock,
 } from "./services/stockService.js";
 import { getRolls, populatedRolls } from "./services/rollService.js";
-import { createTransactions, findTransactions } from "./services/transactionService.js";
-import {
-  calculateAdjustedLength,
-  escapeRegex,
-  toPositiveNumber,
-  validateReceiptQuantities,
-} from "./validation.js";
+import { findTransactions } from "./services/transactionService.js";
+import { escapeRegex } from "./validation.js";
 
 const app = express();
 app.disable("x-powered-by");
@@ -39,8 +34,6 @@ app.use(express.json({ limit: "1mb" }));
 app.use(morgan("dev"));
 
 const asyncRoute = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
-const makeCode = prefix => `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2,6).toUpperCase()}`;
-const populatedRolls = query => query.populate("product", "name sku category").populate("vendor", "name");
 
 app.get("/api/health", (req,res) => res.json({ status: "ok", app: "Motobond InventoryOS" }));
 
@@ -87,11 +80,7 @@ app.delete("/api/vendors/:id", asyncRoute(async (req,res) => {
 }));
 
 app.get("/api/rolls", asyncRoute(async (req,res) => {
-  const filter = {};
-  if (req.query.productId) filter.product = req.query.productId;
-  if (req.query.status) filter.status = req.query.status;
-  if (req.query.search) filter.rollCode = new RegExp(escapeRegex(req.query.search), "i");
-  res.json(await populatedRolls(Roll.find(filter).sort({ createdAt: -1 }).limit(500)));
+  res.json(await populatedRolls(getRolls({ productId: req.query.productId, status: req.query.status, search: req.query.search })));
 }));
 
 app.get("/api/stock/received-count", asyncRoute(async (req, res) => {

@@ -1,5 +1,5 @@
 import mongoose from "mongoose";
-import { Product, Roll, Transaction } from "../models.js";
+import { Product, Roll } from "../models.js";
 import {
   calculateAdjustedLength,
   toPositiveNumber,
@@ -7,10 +7,8 @@ import {
 } from "../validation.js";
 import { withTransaction } from "./session.js";
 import { makeCode } from "./codes.js";
-
-const makeCode = prefix => `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2,6).toUpperCase()}`;
-
-const populatedRolls = query => query.populate("product", "name sku category").populate("vendor", "name");
+import { populatedRolls } from "./rollService.js";
+import { createTransactions } from "./transactionService.js";
 
 export async function receiveStock({ productId, vendorId, rollCount, lengthPerRoll, purchaseRef, note }) {
   const quantities = validateReceiptQuantities(rollCount, lengthPerRoll);
@@ -29,7 +27,7 @@ export async function receiveStock({ productId, vendorId, rollCount, lengthPerRo
 
   await withTransaction(async session => {
     const created = await Roll.insertMany(rolls, { session });
-    await Transaction.create([{
+    await createTransactions([{
       transactionCode: makeCode("MBT"), type: "RECEIPT", product: productId,
       roll: created[0]._id, vendor: vendorId || undefined, quantityM: count * length,
       note: note || `${count} rolls received`, purchaseRef
@@ -57,7 +55,7 @@ export async function cutRoll({ rollId, cutLengthM, note }) {
       updated.status = "DEPLETED";
       await updated.save({ session });
     }
-    await Transaction.create([{
+    await createTransactions([{
       transactionCode: makeCode("MBT"), type: "CUT", product: updated.product,
       roll: updated._id, quantityM: cut, note: note || "Tape cutting"
     }], { session });
@@ -73,7 +71,7 @@ export async function reportDamage({ rollId, note }) {
   await withTransaction(async session => {
     const damaged = await Roll.findOneAndUpdate({ _id: rollId, status: "AVAILABLE" }, { status: "DAMAGED" }, { new: true, session });
     if (!damaged) throw Object.assign(new Error("Roll is not available."), { status: 409 });
-    await Transaction.create([{
+    await createTransactions([{
       transactionCode: makeCode("MBT"), type: "DAMAGE", product: damaged.product,
       roll: damaged._id, quantityM: damaged.remainingLengthM, note: note || "Marked as damaged"
     }], { session });
@@ -100,7 +98,7 @@ export async function adjustStock({ rollId, direction, quantityM, note }) {
     const roll = await Roll.findOne({
       _id: rollId,
       status: "AVAILABLE"
-    });
+    }).session(session);
 
     if (!roll) {
       throw Object.assign(
@@ -126,7 +124,7 @@ export async function adjustStock({ rollId, direction, quantityM, note }) {
 
     adjustedRoll = roll;
 
-    await Transaction.create([{
+    await createTransactions([{
       transactionCode: makeCode("MBT"),
       type: "ADJUSTMENT",
       product: roll.product,
