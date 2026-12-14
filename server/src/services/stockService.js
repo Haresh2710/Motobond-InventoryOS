@@ -6,6 +6,7 @@ import {
   validateReceiptQuantities,
 } from "../validation.js";
 import { withTransaction } from "./session.js";
+import { makeCode } from "./codes.js";
 
 const makeCode = prefix => `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2,6).toUpperCase()}`;
 
@@ -99,7 +100,7 @@ export async function adjustStock({ rollId, direction, quantityM, note }) {
     const roll = await Roll.findOne({
       _id: rollId,
       status: "AVAILABLE"
-    }).session(session);
+    });
 
     if (!roll) {
       throw Object.assign(
